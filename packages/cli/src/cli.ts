@@ -141,6 +141,7 @@ const optionValueNames = new Set([
   "reasoning-effort",
   "context-window",
   "compact-at",
+  "remind",
 ]);
 const booleanOptionNames = new Set(["new", "private", "quiet-checks", "mention-gate", "task-gate", "isolate", "consensus"]);
 
@@ -603,7 +604,7 @@ async function goalCommand(
  * is checked before the Room exists.
  */
 async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments, dependencies: ResolvedDependencies): Promise<unknown> {
-  assertOnlyOptions(parsed, ["agent", "until", "workspace", "out", "name", "image", "agent-user", "isolate", "check-every", "quiet-checks", "web-search", "turn-limit", "type", "mention-gate", "task-gate", "message-routing", "harness-mode", "consensus", "reasoning-effort", "context-window", "compact-at"]);
+  assertOnlyOptions(parsed, ["agent", "until", "workspace", "out", "name", "image", "agent-user", "isolate", "check-every", "quiet-checks", "web-search", "turn-limit", "type", "mention-gate", "task-gate", "message-routing", "harness-mode", "consensus", "remind", "reasoning-effort", "context-window", "compact-at"]);
   const requestedType = roomType(parsed);
   const namedMode = option(parsed, "harness-mode");
   if (namedMode !== undefined && ["mention-gate", "task-gate", "message-routing"].some((name) => parsed.options.has(name))) {
@@ -629,7 +630,7 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   if (parsed.positionals.length !== 1) {
     throw localError(
       "invalid_arguments",
-      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model] [--agent claude-code[:model]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit 20m] [--reasoning-effort none|minimal|low|medium|high|xhigh] [--context-window <tokens>] [--compact-at <tokens>] [--consensus] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing]",
+      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model] [--agent claude-code[:model]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit 20m] [--reasoning-effort none|minimal|low|medium|high|xhigh] [--context-window <tokens>] [--compact-at <tokens>] [--consensus] [--remind 2m] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing]",
     );
   }
   const agents = parseAgents(parsed.repeated.get("agent") ?? []);
@@ -682,6 +683,10 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   const consensus = parsed.options.get("consensus") === true;
   if (consensus && !until.wire.some((trigger) => trigger.startsWith("said "))) {
     throw localError("invalid_arguments", "--consensus makes each agent's claim of being done count: add the claim with --until \"said: DONE\".");
+  }
+  const remindMs = parsed.options.has("remind") ? parseDuration(option(parsed, "remind"), "--remind") : undefined;
+  if (remindMs !== undefined && remindMs < 60_000) {
+    throw localError("invalid_arguments", "--remind is at least 1m.");
   }
   const workspace = resolvePathFrom(dependencies.cwd, option(parsed, "workspace") ?? ".");
   if (!(await stat(workspace).then((entry) => entry.isDirectory(), () => false))) {
@@ -765,6 +770,7 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
             ...(compactAt === undefined ? {} : { compactAt }),
           },
           consensus,
+          ...(remindMs === undefined ? {} : { remindMs }),
         },
         { docker, now: dependencies.now, ...(dependencies.sleep ? { sleep: dependencies.sleep } : {}), stderr: dependencies.stderr },
       );
