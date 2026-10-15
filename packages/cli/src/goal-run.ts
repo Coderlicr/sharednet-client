@@ -487,10 +487,12 @@ export function withoutTaskActs(wake: WakeShape): WakeShape {
 }
 
 /** What one Agent is told first: who it is, the goal, how the Room ends, and how to speak. */
-export function openingPrompt(input: { seat: AgentSpec; seats: Array<AgentSpec & { member_id?: string | null }>; roomType?: "board" | "compiled"; roomId: string; goal: string; goalSequence: number; until: string[]; mentionGate?: boolean; taskGate?: boolean; messageRouting?: MessageRouting }): string {
+export function openingPrompt(input: { seat: AgentSpec; seats: Array<AgentSpec & { member_id?: string | null }>; roomType?: "board" | "compiled"; roomId: string; goal: string; goalSequence: number; until: string[]; mentionGate?: boolean; taskGate?: boolean; messageRouting?: MessageRouting; consensus?: boolean }): string {
   const others = input.seats.filter((seat) => seat.name !== input.seat.name).map((seat) => input.roomType === "compiled" ? `${seat.name} (${seat.member_id ?? "not seated"})` : seat.name);
   const single = input.seats.length === 1;
   const claims = input.until.filter((trigger) => trigger.startsWith("said ")).map((trigger) => `"${trigger.slice(5)}"`);
+  const checked = input.until.some((trigger) => trigger.startsWith("check "));
+  const ends = input.consensus ? input.until.map((trigger) => trigger.startsWith("said ") ? `every agent's ${trigger.slice(5)} stands` : trigger) : input.until;
   return [
     single
       ? `You are ${input.seat.name}, the only agent working on one goal in SharedNet Room ${input.roomId}.`
@@ -501,8 +503,10 @@ export function openingPrompt(input: { seat: AgentSpec; seats: Array<AgentSpec &
     input.goal.trim(),
     "</goal>",
     "",
-    `The Room ends when the first of these happens: ${input.until.join("; ")}.`,
-    ...(claims.length > 0 ? [`Say ${claims.join(" or ")} in the Room only when you believe the goal is met: saying it runs the check.`] : []),
+    `The Room ends when the first of these happens: ${ends.join("; ")}.`,
+    ...(claims.length === 0 ? [] : input.consensus ? [
+      `When you believe the goal is met, check the shared directory as it is now, then say ${claims.join(" or ")} in the Room, with \`sharednet say\`, as a message of its own: your own final reply is not posted. It stands until you say something else or anyone changes the shared directory; once every agent's stands, the Room ends${checked ? " if the check passes" : ""}. If you disagree with a teammate's, say why.`,
+    ] : [`Say ${claims.join(" or ")} in the Room only when you believe the goal is met: saying it runs the check.`]),
     "",
     single
       ? `You work in this directory (${CONTAINER_WORKSPACE}) in your own container. Use the SharedNet Room to record concise progress and the final completion claim:`
@@ -730,6 +734,8 @@ export interface GoalRunInput {
   codeProvenance?: CodeProvenance;
   /** What Codex is told about the Codex seats' model; Codex's own defaults when left out. */
   codexModel?: CodexModel;
+  /** Each Agent's `said` is its own claim of the workspace as it is; the Room ends once every one stands. */
+  consensus?: boolean;
 }
 
 export interface GoalRunDependencies {
@@ -1061,9 +1067,12 @@ export async function runGoal(
       return failed;
     };
 
+    // The Agents that have stopped for good: a claim of being done is no longer waited for from them.
+    const stopped = new Set<string>();
+
     // Every seat starts once. Subsequent wakes follow the configured routing policy.
     const seatLoop = async (seat: SeatRecord) => {
-      let prompt = openingPrompt({ seat, seats: records, roomType: input.roomType, roomId: input.roomId, goal: input.goal, goalSequence: input.goalSequence, until: input.until, mentionGate: input.mentionGate, taskGate: input.taskGate, messageRouting });
+      let prompt = openingPrompt({ seat, seats: records, roomType: input.roomType, roomId: input.roomId, goal: input.goal, goalSequence: input.goalSequence, until: input.until, mentionGate: input.mentionGate, taskGate: input.taskGate, messageRouting, consensus: input.consensus });
       openingPromptHashes[seat.name] = sha256(prompt);
       let wake: WakeShape | null = null;
       let failedInARow = 0;
@@ -1074,6 +1083,7 @@ export async function runGoal(
         if (ended) break;
         if (failedInARow >= FAILED_TURNS_LIMIT) {
           log(`goal: ${seat.name} failed ${FAILED_TURNS_LIMIT} turns in a row and takes no more; see agents/${seat.name}/\n`);
+          stopped.add(seat.name);
           break;
         }
         while (!ended) {
@@ -1095,6 +1105,7 @@ export async function runGoal(
     };
     const seats = records.map((seat) =>
       seatLoop(seat).catch((error: unknown) => {
+        stopped.add(seat.name);
         log(`goal: ${seat.name} stopped (${error instanceof Error ? error.message : "error"})\n`);
       }),
     );
@@ -1103,7 +1114,14 @@ export async function runGoal(
       client,
       memberToken,
       apiKey,
-      { roomId: input.roomId, workspace: plan.workspace, out: input.out, checkEveryMs: input.checkEveryMs, quietChecks: input.quietChecks },
+      {
+        roomId: input.roomId,
+        workspace: plan.workspace,
+        out: input.out,
+        checkEveryMs: input.checkEveryMs,
+        quietChecks: input.quietChecks,
+        ...(input.consensus ? { consensus: true } : {}),
+      },
       {
         now: dependencies.now,
         ...(dependencies.sleep ? { sleep: dependencies.sleep } : {}),
@@ -1114,6 +1132,7 @@ export async function runGoal(
           return { exitCode: result.code, output: `${result.stdout}${result.stderr}` };
         },
         spend,
+        claimants: () => records.filter((seat) => seat.member_id && !stopped.has(seat.name)).map((seat) => ({ id: seat.member_id!, name: seat.name })),
       },
     );
     ended = true;
@@ -1203,6 +1222,7 @@ export async function runGoal(
             goal_sha256: sha256(input.goal),
             opening_prompt_sha256: Object.fromEntries(records.map((seat) => [seat.name, openingPromptHashes[seat.name] ?? null])),
           },
+          consensus: input.consensus ?? false,
           agents: records,
           totals: { ...(episode.totals as object), tokens: spend(), cached_tokens: records.reduce((sum, seat) => sum + seat.usage.cached, 0) },
         },
