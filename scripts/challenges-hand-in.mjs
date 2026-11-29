@@ -15,7 +15,7 @@
 // only ever opened inside the judge's container; nothing it brings runs here.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -80,8 +80,10 @@ async function main(env) {
     return refuse(`No listed Room on ${answer.problem} has this file as its latest \`${answer.name}\`. Upload it into your Room first (TASK.md, "Hand in"), then push this pull request again.`);
   }
 
+  // The judge reads the workspace as its own user, not this runner's: a temporary directory is 0700, so open it to reading.
   const dir = mkdtempSync(join(env.RUNNER_TEMP ?? tmpdir(), "answer-"));
-  writeFileSync(join(dir, answer.name), bytes);
+  chmodSync(dir, 0o755);
+  writeFileSync(join(dir, answer.name), bytes, { mode: 0o644 });
   const judge = rooms[0].judge;
   const run = spawnSync("docker", ["run", "--rm", "--network", "none", "-v", `${dir}:/workspace:ro`, judge, "judge", answer.problem], { encoding: "utf8", maxBuffer: 64 << 20, timeout: 50 * 60_000 });
   const output = (run.stdout ?? "").slice(-OUTPUT);
