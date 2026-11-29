@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { ApiClient } from "./api-client.ts";
 import { CliError } from "./errors.ts";
-import { goalExport, goalWatch, parseUntil, parseUntilList, withRequestLimit, workspaceSnapshots } from "./goal.ts";
+import { claimsInWords, goalExport, goalWatch, parseUntil, parseUntilList, withRequestLimit, workspaceSnapshots } from "./goal.ts";
 
 const ROOM = "rom_AbCdEfGhIj";
 const HUMAN = "i_HumanSeat01";
@@ -446,5 +446,18 @@ describe("compiled exports", () => {
     await goalExport(client, "sni_test", ROOM, out);
     expect(JSON.parse(await readFile(join(out, "state.json"), "utf8"))).toEqual(state);
     expect(JSON.parse((await readFile(join(out, "acts.ndjson"), "utf8")).trim())).toEqual(state.events[0]);
+  });
+});
+
+describe("a said trigger, as the Agents read it", () => {
+  it("quotes a phrase, puts the usual patterns in words, and names any other as a pattern that is not the text to post", () => {
+    expect(claimsInWords(["said DONE", "after 1h"])).toEqual({ shown: ["said DONE", "after 1h"], imperative: 'Say "DONE"', gerund: 'saying "DONE"' });
+    expect(claimsInWords(["said /^DONE\\b/"])).toEqual({ shown: ["a message that begins with DONE"], imperative: "Begin a message with DONE", gerund: "beginning a message with DONE" });
+    expect(claimsInWords(["said /^DONE$/"]).imperative).toBe("Post DONE as a whole message");
+    expect(claimsInWords(["said /^\\s*DONE\\b/m"]).shown).toEqual(["a line of a message that begins with DONE"]);
+    expect(claimsInWords(["said /^done\\b/i"]).imperative).toBe("Begin a message with done (in any letter case)");
+    expect(claimsInWords(["said /D+ONE/"]).imperative).toBe("Post a message that matches the pattern /D+ONE/ (the pattern is the runner's rule, not the text to post)");
+    expect(claimsInWords(["said DONE", "said /^SHIP IT\\b/"]).imperative).toBe('Say "DONE" or begin a message with SHIP IT');
+    expect(claimsInWords(["after 1h", "budget 2M tokens"])).toEqual({ shown: ["after 1h", "budget 2M tokens"], imperative: null, gerund: null });
   });
 });

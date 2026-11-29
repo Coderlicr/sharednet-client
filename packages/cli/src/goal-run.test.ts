@@ -282,6 +282,20 @@ describe("a turn", () => {
     expect(wake).toContain("#5 runner: check failed");
   });
 
+  it("tells the Agents what to say in words, never as the pattern the runner matches", () => {
+    const seats = parseAgents(["codex:gpt-test", "codex:gpt-test"]);
+    const told = (until: string[], saidBy?: "all") => openingPrompt({ seat: seats[0]!, seats, roomId: ROOM, goal: "Make the tests pass.", goalSequence: 1, until, ...(saidBy ? { saidBy } : {}) });
+    // A plain phrase reads as it always did.
+    expect(told(["said DONE", "after 1h"])).toContain('The Room ends when the first of these happens: said DONE; after 1h.\nSay "DONE" in the Room only when you believe the goal is met: saying it runs the check.');
+    // The baseline's trigger: a message that starts with DONE, by every agent.
+    const baseline = told(["said /^DONE\\b/", "after 4h"], "all");
+    expect(baseline).toContain("The Room ends when the first of these happens: a message that begins with DONE; after 4h.");
+    expect(baseline).toContain("Begin a message with DONE in the Room only when you believe the goal is met. The Room ends on it only when every agent has said it and stands by it");
+    expect(baseline).not.toContain("/^DONE");
+    // A pattern with no plain reading is named as one, with what not to do.
+    expect(told(["said /^(DONE|SHIPPED)/", "after 1h"])).toContain("Post a message that matches the pattern /^(DONE|SHIPPED)/ (the pattern is the runner's rule, not the text to post) in the Room only when");
+  });
+
   it("gives a single seat a single-agent role without teammate instructions", () => {
     const seats = parseAgents(["codex:gpt-test"]);
     const opening = openingPrompt({ seat: seats[0]!, seats, roomId: ROOM, goal: "Make the tests pass.", goalSequence: 1, until: ["said DONE", "after 1h"] });
@@ -308,7 +322,10 @@ describe("a turn", () => {
     expect(opening).toContain("If blocked on a teammate, post the specific request");
     expect(opening).toContain("Do not wait, sleep, poll");
     expect(opening).toContain("Ending a turn is a handoff, not a declaration of team completion.");
-    expect(opening).toContain('Say "/^DONE$/" in the Room only when you believe the goal is met');
+    // The pattern is put in words: shown as written, some models post the pattern itself, and nothing matches.
+    expect(opening).toContain("Post DONE as a whole message in the Room only when you believe the goal is met");
+    expect(opening).toContain("The Room ends when the first of these happens: a message that is DONE and nothing else; after 1h.");
+    expect(opening).not.toContain("/^DONE$/");
     expect(opening).not.toContain("do your part, and end your turn when there is nothing more to do now");
     expect(openingPrompt(input)).not.toContain("## Cooperative turns");
     expect(openingPrompt({ ...input, turnPolicy: "legacy" })).toBe(openingPrompt(input));

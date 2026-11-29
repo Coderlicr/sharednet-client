@@ -14,7 +14,7 @@ import { dirname, join, relative } from "node:path";
 
 import type { ApiClient } from "./api-client.ts";
 import { CliError, localError } from "./errors.ts";
-import { goalWatch, type GoalWatchResult } from "./goal.ts";
+import { claimsInWords, goalWatch, type GoalWatchResult } from "./goal.ts";
 import { earlierRoomFile, earlierRoomMarkdown, newcomerNote, planMembers, planResume, resumePrompt, roomControls, usageSince, type FreshReason, type MemberTakeUp, type ResumeSource } from "./goal-resume.ts";
 import { assertGoalRunHarnessAgentCount, type GoalRunHarnessResolution } from "./harness-modes.ts";
 import { mentions } from "./triggers.ts";
@@ -576,7 +576,8 @@ const COOPERATIVE_REMINDER = "Continue under the cooperative-turn policy: comple
 export function openingPrompt(input: { seat: AgentSpec; seats: Array<AgentSpec & { member_id?: string | null }>; roomType?: "board" | "compiled"; roomId: string; goal: string; goalSequence: number; until: string[]; saidBy?: "any" | "all"; mentionGate?: boolean; taskGate?: boolean; messageRouting?: MessageRouting; turnPolicy?: TurnPolicy; modules?: HarnessModules; loop?: SeatLoop; restMs?: number }): string {
   const others = input.seats.filter((seat) => seat.name !== input.seat.name).map((seat) => input.roomType === "compiled" ? `${seat.name} (${seat.member_id ?? "not seated"})` : seat.name);
   const single = input.seats.length === 1;
-  const claims = input.until.filter((trigger) => trigger.startsWith("said ")).map((trigger) => `"${trigger.slice(5)}"`);
+  // A pattern is put in words: shown as written, it gets posted as written (docs/decisions/2026-11-29-goal-run-is-a-reliable-pipe.md, D5).
+  const claim = claimsInWords(input.until);
   return [
     single
       ? `You are ${input.seat.name}, the only agent working on one goal in SharedNet Room ${input.roomId}.`
@@ -587,11 +588,11 @@ export function openingPrompt(input: { seat: AgentSpec; seats: Array<AgentSpec &
     input.goal.trim(),
     "</goal>",
     "",
-    `The Room ends when the first of these happens: ${input.until.join("; ")}.`,
-    ...(claims.length > 0
+    `The Room ends when the first of these happens: ${claim.shown.join("; ")}.`,
+    ...(claim.imperative !== null
       ? [input.saidBy === "all"
-        ? `Say ${claims.join(" or ")} in the Room only when you believe the goal is met. The Room ends on it only when every agent has said it and stands by it: your claim stands until you say anything else in the Room, and saying it again renews it.`
-        : `Say ${claims.join(" or ")} in the Room only when you believe the goal is met: saying it runs the check.`]
+        ? `${claim.imperative} in the Room only when you believe the goal is met. The Room ends on it only when every agent has said it and stands by it: your claim stands until you say anything else in the Room, and saying it again renews it.`
+        : `${claim.imperative} in the Room only when you believe the goal is met: saying it runs the check.`]
       : []),
     "",
     single

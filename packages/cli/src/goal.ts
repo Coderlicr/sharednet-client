@@ -58,6 +58,38 @@ export function parseUntil(raw: string, now: number): { wire: string; trigger: U
 }
 
 /**
+ * The `said` triggers of a Goal as its Agents read them. A plain phrase is quoted as it is. A pattern is a rule for
+ * the runner, not a thing to say: shown as written (`Say "/^DONE\b/"`), some models post the pattern itself, it does
+ * not match, and a team that has finished idles to the time limit. So the usual patterns are put in words, and any
+ * other is named as a pattern with a note that it is not the text to post. What matches is unchanged.
+ * docs/decisions/2026-11-29-goal-run-is-a-reliable-pipe.md, D5.
+ */
+export function claimsInWords(until: readonly string[]): { shown: string[]; imperative: string | null; gerund: string | null } {
+  const word = "([A-Za-z0-9][A-Za-z0-9 _!.-]*?)";
+  const read = (trigger: string): { shown: string; imperative: string; gerund: string } => {
+    const said = trigger.slice(5);
+    const pattern = /^\/(.+)\/([a-z]*)$/su.exec(said);
+    if (!pattern) return { shown: trigger, imperative: `say "${said}"`, gerund: `saying "${said}"` };
+    const [, source, flags] = pattern as unknown as [string, string, string];
+    const anyCase = flags.includes("i") ? " (in any letter case)" : "";
+    const where = flags.includes("m") ? "a line of a message" : "a message";
+    const whole = new RegExp(`^\\^(?:\\\\s\\*)?${word}(?:\\\\s\\*)?\\$$`, "u").exec(source);
+    if (whole) return { shown: `${where} that is ${whole[1]} and nothing else${anyCase}`, imperative: `post ${whole[1]} as ${flags.includes("m") ? "a whole line of a message" : "a whole message"}${anyCase}`, gerund: `posting ${whole[1]} as ${flags.includes("m") ? "a whole line of a message" : "a whole message"}${anyCase}` };
+    const start = new RegExp(`^\\^(?:\\\\s\\*)?${word}(?:\\\\b)?$`, "u").exec(source);
+    if (start) return { shown: `${where} that begins with ${start[1]}${anyCase}`, imperative: `begin ${where} with ${start[1]}${anyCase}`, gerund: `beginning ${where} with ${start[1]}${anyCase}` };
+    const note = "the pattern is the runner's rule, not the text to post";
+    return { shown: `a message that matches the pattern ${said}`, imperative: `post a message that matches the pattern ${said} (${note})`, gerund: `posting a message that matches the pattern ${said} (${note})` };
+  };
+  const claims = until.filter((trigger) => trigger.startsWith("said ")).map(read);
+  const upper = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+  return {
+    shown: until.map((trigger) => (trigger.startsWith("said ") ? read(trigger).shown : trigger)),
+    imperative: claims.length === 0 ? null : upper(claims.map((claim) => claim.imperative).join(" or ")),
+    gerund: claims.length === 0 ? null : claims.map((claim) => claim.gerund).join(" or "),
+  };
+}
+
+/**
  * Every `--until`, refusing a goal that names no bound before anything is sent. A budget is
  * only offered where it is measured: `goal run` starts the Agents and reads their usage; a
  * Room whose Agents someone else started would carry a bound that nothing enforces.

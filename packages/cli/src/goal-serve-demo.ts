@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import type { ApiClient } from "./api-client.ts";
 import { localError } from "./errors.ts";
-import { goalWatch, startGoal, type GoalWatchDependencies, type GoalWatchOptions, type GoalWatchResult } from "./goal.ts";
+import { claimsInWords, goalWatch, startGoal, type GoalWatchDependencies, type GoalWatchOptions, type GoalWatchResult } from "./goal.ts";
 import {
   TurnReader,
   containerName,
@@ -149,13 +149,13 @@ export interface ServeDemoArtifactExport {
 export function serveSessionPrompt(seat: Pick<AgentSpec, "name">, seats: ReadonlyArray<Pick<AgentSpec, "name">>, until: readonly string[], kickoff: ServeKickoff): string {
   const leader = seats[0]!;
   const others = seats.filter((candidate) => candidate.name !== seat.name);
-  const claims = until.filter((trigger) => trigger.startsWith("said ")).map((trigger) => `"${trigger.slice(5)}"`);
+  const claim = claimsInWords(until);
   const common = [
     `You are ${seat.name}, one of three persistent agents in a SharedNet serve-first Goal demo.`,
     `The team is ${seats.map((candidate) => candidate.name).join(", ")}.`,
     "A real sharednet serve listener will resume this thread only when this seat is directly mentioned. Do not run sharednet wait or watch; the listener owns delivery and acknowledgement.",
-    `The Room ends when the first of these happens: ${until.join("; ")}.`,
-    `The coordinator alone makes any completion claim${claims.length > 0 ? ` by saying ${claims.join(" or ")} in the Room only after the team has finished` : " after the team has finished"}. Contributors report results to the coordinator instead.`,
+    `The Room ends when the first of these happens: ${claim.shown.join("; ")}.`,
+    `The coordinator alone makes any completion claim${claim.gerund !== null ? ` by ${claim.gerund} in the Room only after the team has finished` : " after the team has finished"}. Contributors report results to the coordinator instead.`,
     "During a Goal turn, use sharednet say with exact @member ids for assignments, questions, and progress. Your final model response is posted to the Room automatically by serve, so do not post the same response yourself.",
     "This bootstrap turn creates the persistent thread only. Do no Goal work now and reply exactly READY.",
   ];

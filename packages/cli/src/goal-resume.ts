@@ -2,6 +2,7 @@ import { lstat, readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import { localError } from "./errors.ts";
+import { claimsInWords } from "./goal.ts";
 import type { AgentSpec, Driver, Usage } from "./goal-run.ts";
 
 /**
@@ -274,7 +275,7 @@ export function resumePrompt(input: {
         same.length > 0 ? `${list(same)} ${same.length === 1 ? "is" : "are"} resumed as you are.` : "",
         fresh.length > 0 ? `${list(fresh)} ${fresh.length === 1 ? "is a new session and remembers" : "are new sessions and remember"} nothing of the earlier Goal.` : "",
       ].filter(Boolean).join(" ");
-  const claims = input.until.filter((trigger) => trigger.startsWith("said ")).map((trigger) => `"${trigger.slice(5)}"`);
+  const claim = claimsInWords(input.until);
   return [
     `You are still ${input.seat}, and this is a new Goal for the same swarm. Your session from the earlier Goal has been resumed: what you did, read and learned then is still yours, and so are your home directory and the files in ${input.workspace}.`,
     "",
@@ -291,8 +292,8 @@ export function resumePrompt(input: {
     `- Today is ${input.today} (UTC).`,
     `- The team: ${team}`,
     `- Your container is new. Programs you left running are gone, and so is anything installed outside your home directory and ${input.workspace}.`,
-    `- This Room ends when the first of these happens: ${input.until.join("; ")}.`,
-    ...(claims.length > 0 ? [`- Say ${claims.join(" or ")} in the Room only when you believe the new goal is met: saying it runs the check.`] : []),
+    `- This Room ends when the first of these happens: ${claim.shown.join("; ")}.`,
+    ...(claim.imperative !== null ? [`- ${claim.imperative} in the Room only when you believe the new goal is met: saying it runs the check.`] : []),
     ...(input.rules === null
       ? ["", "How you talk in the Room and how you are woken are as they were."]
       : ["", "How the Room works has changed too:", ...input.rules]),

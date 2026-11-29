@@ -182,6 +182,14 @@ inside its own turn, and the runner does not wake a seat that is in a turn, so a
 four had a seat asleep this way for 16 to 29 of the run's 30 minutes. `episode.json` records the list as
 `disallowed_tools`; without the option nothing changes.
 
+A `said` trigger is told to the agents in words. `--until "said: DONE"` reads `Say "DONE"`; a
+pattern such as `said: /^DONE\b/` reads "Begin a message with DONE", `/^DONE$/` reads "Post DONE
+as a whole message", and any other pattern is named as a pattern with the note that it is the
+runner's rule, not the text to post. Shown as written, a pattern was sometimes posted as written:
+it matched nothing and a team that had finished idled to its time limit. What matches is
+unchanged, and `opening_prompt_sha256` in `episode.json` tells a run with the old sentence from
+one with the new.
+
 ### Cooperative turns (opt-in)
 
 For multi-agent board runs, `--turn-policy cooperative-v1` asks every seat to
