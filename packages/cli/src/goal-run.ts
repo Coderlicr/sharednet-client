@@ -707,7 +707,14 @@ export interface CodexModel {
 /** The provider Codex is given for a model API other than OpenAI's: Responses over HTTP, keyed from OPENAI_API_KEY. */
 const CODEX_PROVIDER = "goal_api";
 
-export function turnCommand(seat: AgentSpec, prompt: string, sessionId: string | null, webSearch: WebSearch = "live", turnLimitSeconds: number | null = null, codexBase: CodexBase | null = null, model: CodexModel = {}, disallowedTools: readonly string[] = []): string[] {
+/**
+ * The command of one turn. The prompt is not in it: the caller writes it to the command's stdin, so that its length
+ * is not bound by what one command-line argument may hold (128 KB on Linux; a busy Room's wake passes that).
+ * A seat has the tools its harness comes with and no others: the connectors of the account it is signed in with
+ * (mail, drives, a SharedNet connector that speaks as the account) are switched off.
+ * docs/decisions/2026-11-29-goal-run-is-a-reliable-pipe.md, D2 and D3.
+ */
+export function turnCommand(seat: AgentSpec, sessionId: string | null, webSearch: WebSearch = "live", turnLimitSeconds: number | null = null, codexBase: CodexBase | null = null, model: CodexModel = {}, disallowedTools: readonly string[] = []): string[] {
   const limit = turnLimitSeconds === null ? [] : ["timeout", String(turnLimitSeconds)];
   if (seat.driver === "codex") {
     // Live web search, which Claude Code has by default: a goal is as often research as code.
@@ -729,13 +736,16 @@ export function turnCommand(seat: AgentSpec, prompt: string, sessionId: string |
       ...(model.contextWindow === undefined ? [] : ["-c", `model_context_window=${model.contextWindow}`]),
       ...(model.compactAt === undefined ? [] : ["-c", `model_auto_compact_token_limit=${model.compactAt}`]),
     ];
-    const flags = ["--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "-c", search, ...base, ...tuning, ...(seat.model ? ["-m", seat.model] : [])];
-    return sessionId === null ? [...limit, "codex", "exec", ...flags, prompt] : [...limit, "codex", "exec", "resume", ...flags, sessionId, prompt];
+    const flags = ["--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "-c", "features.apps=false", "-c", search, ...base, ...tuning, ...(seat.model ? ["-m", seat.model] : [])];
+    // "-" in the prompt's place: read it from stdin.
+    return sessionId === null ? [...limit, "codex", "exec", ...flags, "-"] : [...limit, "codex", "exec", "resume", ...flags, sessionId, "-"];
   }
   return [
     ...limit,
     "claude",
     "-p",
+    // Only the MCP servers a run names, and it names none: not the account's connectors, not a plugin's.
+    "--strict-mcp-config",
     // A list option takes every argument up to the next flag, so it stands before the other flags.
     ...(webSearch === "off" || disallowedTools.length > 0 ? ["--disallowedTools", ...(webSearch === "off" ? ["WebSearch", "WebFetch"] : []), ...disallowedTools] : []),
     "--output-format",
@@ -744,7 +754,6 @@ export function turnCommand(seat: AgentSpec, prompt: string, sessionId: string |
     "--dangerously-skip-permissions",
     ...(seat.model ? ["--model", seat.model] : []),
     ...(sessionId === null ? [] : ["--resume", sessionId]),
-    prompt,
   ];
 }
 
@@ -1127,7 +1136,7 @@ export async function runGoal(
     return seat.tokens - before;
   };
   const spend = () => records.reduce((sum, record) => sum + record.tokens, 0);
-  const exec = (seat: SeatRecord | null, command: readonly string[], options: { env?: Record<string, string>; onLine?: (line: string) => void; through?: number } = {}) => {
+  const exec = (seat: SeatRecord | null, command: readonly string[], options: { input?: string; env?: Record<string, string>; onLine?: (line: string) => void; through?: number } = {}) => {
     const home = seat ? `${CONTAINER_HOMES}/${seat.name}` : null;
     const controls = seat?.member_id && home ? controlPaths({ HOME: home }, { base_url: seatBase, room_id: input.roomId, member_id: seat.member_id }) : null;
     const environment = [
@@ -1156,7 +1165,7 @@ export async function runGoal(
         : []),
       ...Object.keys(options.env ?? {}).flatMap((name) => ["-e", name]),
     ];
-    return docker(["exec", "--user", user, "--workdir", CONTAINER_WORKSPACE, ...environment, seat ? containerName(input.roomId, seat.name) : checks, ...command], options);
+    return docker(["exec", ...(options.input === undefined ? [] : ["--interactive"]), "--user", user, "--workdir", CONTAINER_WORKSPACE, ...environment, seat ? containerName(input.roomId, seat.name) : checks, ...command], options);
   };
 
   /** The checks' container, then each Agent's container and seat; a start that fails closes the Room it opened. */
@@ -1330,9 +1339,10 @@ export async function runGoal(
       const reader = new TurnReader(seat.driver);
       const startedAt = dependencies.now().toISOString();
       let writes = Promise.resolve();
-      const command = turnCommand(seat, prompt, seat.session_id, input.webSearch ?? "live", turnLimitSeconds, codexBase, input.codexModel ?? {}, input.disallowedTools ?? []);
-      if (input.taskGate && seat.driver === "claude-code") command.splice(command.length - 1, 0, "--settings", TASK_HOOK_SETTINGS);
+      const command = turnCommand(seat, seat.session_id, input.webSearch ?? "live", turnLimitSeconds, codexBase, input.codexModel ?? {}, input.disallowedTools ?? []);
+      if (input.taskGate && seat.driver === "claude-code") command.push("--settings", TASK_HOOK_SETTINGS);
       const result = await exec(seat, command, {
+        input: prompt,
         through: wake?.through ?? input.goalSequence,
         onLine: (line) => {
           reader.line(line);

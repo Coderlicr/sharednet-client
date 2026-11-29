@@ -130,22 +130,35 @@ describe("--agent", () => {
 describe("a turn", () => {
   it("starts a harness with nothing asked of a person, and resumes the same session on the next wake", () => {
     const codex = { name: "codex-1", driver: "codex" as const, model: "gpt-6-luna" };
-    expect(turnCommand(codex, "the goal", null)).toEqual([
-      "codex", "exec", "--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "-c", 'web_search="live"', "-m", "gpt-6-luna", "the goal",
+    expect(turnCommand(codex, null)).toEqual([
+      "codex", "exec", "--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "-c", "features.apps=false", "-c", 'web_search="live"', "-m", "gpt-6-luna", "-",
     ]);
-    expect(turnCommand(codex, "new lines", "thread-1").slice(0, 3)).toEqual(["codex", "exec", "resume"]);
-    expect(turnCommand(codex, "new lines", "thread-1").slice(-2)).toEqual(["thread-1", "new lines"]);
+    expect(turnCommand(codex, "thread-1").slice(0, 3)).toEqual(["codex", "exec", "resume"]);
+    expect(turnCommand(codex, "thread-1").slice(-2)).toEqual(["thread-1", "-"]);
     const claude = { name: "claude-code-1", driver: "claude-code" as const, model: null };
-    expect(turnCommand(claude, "new lines", "session-1")).toEqual([
-      "claude", "-p", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions", "--resume", "session-1", "new lines",
+    expect(turnCommand(claude, "session-1")).toEqual([
+      "claude", "-p", "--strict-mcp-config", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions", "--resume", "session-1",
     ]);
+  });
+
+  it("leaves the prompt out of the command, for stdin to carry, and gives a seat no connector of its account", () => {
+    // One command-line argument holds 128 KB on Linux; a busy Room's wake is longer, and the seat stopped (spawn E2BIG).
+    const codex = { name: "codex-1", driver: "codex" as const, model: null };
+    const first = turnCommand(codex, null);
+    expect(first.at(-1)).toBe("-");
+    expect(turnCommand(codex, "thread-1").slice(-2)).toEqual(["thread-1", "-"]);
+    // Signed in with an account, Codex would hand the seat that account's connectors as tools.
+    expect(first.join(" ")).toContain("-c features.apps=false");
+    const claude = { name: "claude-code-1", driver: "claude-code" as const, model: null };
+    expect(turnCommand(claude, null)).toContain("--strict-mcp-config");
+    expect(turnCommand(claude, "session-1").slice(-2)).toEqual(["--resume", "session-1"]);
   });
 
   it("wraps a turn in a timeout when the run explicitly supplies a limit", () => {
     const codex = { name: "codex-1", driver: "codex" as const, model: null };
-    expect(turnCommand(codex, "the goal", null, "live", 2700).slice(0, 3)).toEqual(["timeout", "2700", "codex"]);
+    expect(turnCommand(codex, null, "live", 2700).slice(0, 3)).toEqual(["timeout", "2700", "codex"]);
     const claude = { name: "claude-code-1", driver: "claude-code" as const, model: null };
-    expect(turnCommand(claude, "new lines", "session-1", "live", 2700).slice(0, 3)).toEqual(["timeout", "2700", "claude"]);
+    expect(turnCommand(claude, "session-1", "live", 2700).slice(0, 3)).toEqual(["timeout", "2700", "claude"]);
   });
 
   it("gives Codex a provider of its own for a model API other than OpenAI's, over HTTP", () => {
@@ -154,7 +167,7 @@ describe("a turn", () => {
     expect(codexApi("https://openrouter.ai/api/v1/")).toEqual({ origin: "https://openrouter.ai", path: "/api/v1", custom: true });
     expect(codexApi("https://api.openai.com")).toEqual({ origin: "https://api.openai.com", path: "/v1", custom: false });
     expect(() => codexApi("ftp://openrouter.ai")).toThrow();
-    const turn = turnCommand(codex!, "the goal", null, "off", 1200, { url: "http://gateway:8080/api/v1", custom: true }).join(" ");
+    const turn = turnCommand(codex!, null, "off", 1200, { url: "http://gateway:8080/api/v1", custom: true }).join(" ");
     expect(turn).toContain('-c model_provider="goal_api"');
     expect(turn).toContain('-c model_providers.goal_api.base_url="http://gateway:8080/api/v1"');
     expect(turn).toContain('-c model_providers.goal_api.env_key="OPENAI_API_KEY"');
@@ -163,26 +176,26 @@ describe("a turn", () => {
     expect(turn).toContain("-m qwen/qwen3.8-27b");
     expect(turn).not.toContain("openai_base_url");
     // How hard the model reasons is set only when the run says so.
-    const tuned = turnCommand(codex!, "the goal", null, "off", 1200, null, { reasoningEffort: "medium", contextWindow: 262144, compactAt: 150000 }).join(" ");
+    const tuned = turnCommand(codex!, null, "off", 1200, null, { reasoningEffort: "medium", contextWindow: 262144, compactAt: 150000 }).join(" ");
     expect(tuned).toContain('-c model_reasoning_effort="medium"');
     expect(tuned).toContain("-c model_context_window=262144");
     expect(tuned).toContain("-c model_auto_compact_token_limit=150000");
     expect(turn).not.toContain("model_reasoning_effort");
     expect(turn).not.toContain("model_context_window");
     // OpenAI's own API keeps Codex's built-in provider, at the gateway when the run is isolated.
-    const openai = turnCommand(codex!, "the goal", null, "off", 1200, { url: "http://gateway:8080/v1", custom: false }).join(" ");
+    const openai = turnCommand(codex!, null, "off", 1200, { url: "http://gateway:8080/v1", custom: false }).join(" ");
     expect(openai).toContain('-c openai_base_url="http://gateway:8080/v1"');
     expect(openai).not.toContain("model_provider");
   });
 
   it("keeps the tools a run names from Claude Code seats, next to web search when that is off", () => {
     const claude = { name: "claude-code-1", driver: "claude-code" as const, model: null };
-    expect(turnCommand(claude, "the goal", null, "live", 1200, null, {}, ["ScheduleWakeup"])).toEqual([
-      "timeout", "1200", "claude", "-p", "--disallowedTools", "ScheduleWakeup", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions", "the goal",
+    expect(turnCommand(claude, null, "live", 1200, null, {}, ["ScheduleWakeup"])).toEqual([
+      "timeout", "1200", "claude", "-p", "--strict-mcp-config", "--disallowedTools", "ScheduleWakeup", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions",
     ]);
-    expect(turnCommand(claude, "the goal", null, "off", 1200, null, {}, ["ScheduleWakeup"]).slice(4, 8)).toEqual(["--disallowedTools", "WebSearch", "WebFetch", "ScheduleWakeup"]);
+    expect(turnCommand(claude, null, "off", 1200, null, {}, ["ScheduleWakeup"]).slice(5, 9)).toEqual(["--disallowedTools", "WebSearch", "WebFetch", "ScheduleWakeup"]);
     const codex = { name: "codex-1", driver: "codex" as const, model: null };
-    expect(turnCommand(codex, "the goal", null, "live", 1200, null, {}, ["ScheduleWakeup"])).toEqual(turnCommand(codex, "the goal", null, "live", 1200));
+    expect(turnCommand(codex, null, "live", 1200, null, {}, ["ScheduleWakeup"])).toEqual(turnCommand(codex, null, "live", 1200));
     expect(parseDisallowedTools(undefined)).toEqual([]);
     expect(parseDisallowedTools("ScheduleWakeup, CronCreate,ScheduleWakeup")).toEqual(["ScheduleWakeup", "CronCreate"]);
     expect(() => parseDisallowedTools(",")).toThrow(/comma-separated list/u);
@@ -191,13 +204,13 @@ describe("a turn", () => {
 
   it("takes web search away from every Agent when it is off, for a benchmark that forbids the internet", () => {
     const codex = { name: "codex-1", driver: "codex" as const, model: null };
-    const off = turnCommand(codex, "the goal", null, "off");
+    const off = turnCommand(codex, null, "off");
     expect(off).toContain('web_search="disabled"');
     expect(off).not.toContain('web_search="live"');
     const claude = { name: "claude-code-1", driver: "claude-code" as const, model: null };
-    // The list of denied tools ends at the next flag, so the prompt stays the prompt.
-    expect(turnCommand(claude, "the goal", null, "off")).toEqual([
-      "claude", "-p", "--disallowedTools", "WebSearch", "WebFetch", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions", "the goal",
+    // The list of denied tools ends at the next flag.
+    expect(turnCommand(claude, null, "off")).toEqual([
+      "claude", "-p", "--strict-mcp-config", "--disallowedTools", "WebSearch", "WebFetch", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions",
     ]);
   });
 
@@ -756,6 +769,8 @@ describe("runGoal", () => {
 
     // The second turn resumes the first turn's session, with the wake as its prompt, and the wake is then acknowledged.
     const turns = calls.filter((call) => call.args.includes("codex"));
+    // The prompt travels by stdin, which docker exec passes on only when asked to; it is in no argument.
+    expect(turns.every((call) => call.args[1] === "--interactive" && call.input !== undefined && call.input.length > 0 && !call.args.includes(call.input))).toBe(true);
     expect(turns.filter((call) => call.args.includes("resume") && call.args.includes("thread-i_CodexOne01"))).toHaveLength(1);
     // Every turn carries SHAREDNET_WAKE=off, so an agent's own `sharednet join` mid-turn starts no wake service.
     expect(turns.length).toBeGreaterThan(0);
@@ -768,9 +783,9 @@ describe("runGoal", () => {
       expect(routing).toContainEqual(expect.objectContaining({ seat: "codex-2", skipped: [2], model_wake: false }));
       expect(calls.some(call => call.args.includes("ack") && call.args.includes("skip_two"))).toBe(true);
     }
-    const initial = turns.find(call => !call.args.includes("resume"))!.args.at(-1)!;
+    const initial = turns.find(call => !call.args.includes("resume"))!.input!;
     expect(initial.includes("## Cooperative turns")).toBe(turnPolicy === "cooperative-v1");
-    expect(turns.filter(call => call.args.includes("resume")).every(call => call.args.at(-1)!.includes("A handoff is not DONE.") === (turnPolicy === "cooperative-v1"))).toBe(true);
+    expect(turns.filter(call => call.args.includes("resume")).every(call => call.input!.includes("A handoff is not DONE.") === (turnPolicy === "cooperative-v1"))).toBe(true);
     expect(initial.includes("Before doing work, understand the goal and claim")).toBe(taskGate);
     expect(initial.includes("Before you say something")).toBe(mentionGate);
     if (taskGate) {
@@ -780,11 +795,11 @@ describe("runGoal", () => {
     const opens = calls.filter((call) => call.args.includes("open"));
     expect(opens).toHaveLength(roomType === "compiled" ? turns.length : 0);
     if (roomType === "compiled") {
-      expect(turns.every((call) => call.args.at(-1)!.includes("Personal obligation for"))).toBe(true);
-      expect(turns[0]!.args.at(-1)).toContain("i_CodexTwo02");
-      expect(turns[0]!.args.at(-1)).toContain("sharednet act --data");
-      expect(turns[0]!.args.at(-1)!.match(/This is a compiled Room/g)).toHaveLength(1);
-      expect(turns[0]!.args.at(-1)).toContain("result_ref");
+      expect(turns.every((call) => call.input!.includes("Personal obligation for"))).toBe(true);
+      expect(turns[0]!.input).toContain("i_CodexTwo02");
+      expect(turns[0]!.input).toContain("sharednet act --data");
+      expect(turns[0]!.input!.match(/This is a compiled Room/g)).toHaveLength(1);
+      expect(turns[0]!.input).toContain("result_ref");
     }
 
     expect(turns.every((call) => call.args.join(" ").includes("-e SHAREDNET_WAKE=off"))).toBe(true);
@@ -1298,7 +1313,7 @@ describe("seats in their own loops (--loop self)", () => {
     expect(second).toBeLessThan(first!);
     expect(waits["1"]![0]!.slice(0, 6)).toEqual(["sharednet", "wait", "--on", "message", "--on", "closed"]);
 
-    const turns = (container: string) => calls.filter(call => call.args.includes(container) && call.args.includes("claude")).map(call => call.args.at(-1)!);
+    const turns = (container: string) => calls.filter(call => call.args.includes(container) && call.args.includes("claude")).map(call => call.input!);
     // The opening says how the loop works; the turn after the rest starts with nothing handed over.
     expect(turns(seat1)[0]).toContain("You work in your own loop.");
     expect(turns(seat1)[0]).toContain("at most 90s");
@@ -1390,11 +1405,11 @@ describe("module slots in a run", () => {
     const routing = (await readFile(join(out, "routing.ndjson"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
     expect(routing.find(r => r.seat === "claude-code-1" && r.wake_id === "wk_one")).toMatchObject({ delivered: [], skipped: [2] });
     const turns = calls.filter(call => call.args.includes(seat1) && call.args.includes("claude"));
-    const woken = turns.at(-1)!.args.at(-1)!;
+    const woken = turns.at(-1)!.input!;
     expect(woken).toContain("#3 claude-code-2: @claude-code-1 S: wav done");
     expect(woken).toContain("Asked of you (the R: part of each handoff to you):\n- #3 claude-code-2 asks: fetch it and run the difftest");
     expect(woken).toContain('- claude-code-2: idle; holds "WAV core"');
-    expect(turns[0]!.args.at(-1)).toContain("Yours is island 1, where you are alone.");
+    expect(turns[0]!.input).toContain("Yours is island 1, where you are alone.");
     expect(turns[0]!.args).toContain("SHAREDNET_MESSAGE_SCHEMA=sbar");
     expect(turns[0]!.args).toContain("SHAREDNET_TASK_JUDGE=lexical");
     expect(turns[0]!.args.slice(turns[0]!.args.indexOf("--disallowedTools"), turns[0]!.args.indexOf("--disallowedTools") + 2)).toEqual(["--disallowedTools", "ScheduleWakeup"]);

@@ -384,36 +384,37 @@ describe("a run that resumes a swarm", () => {
 
     // Its first turn resumes its own session, and what it is told is the new goal, not the opening.
     const first = harnessTurns("codex-1")[0]!.args;
+    const firstPrompt = harnessTurns("codex-1")[0]!.input!;
     expect(first.slice(first.indexOf("codex"), first.indexOf("codex") + 3)).toEqual(["codex", "exec", "resume"]);
     expect(first.at(-2)).toBe(CODEX_SESSION);
-    expect(first.at(-1)).toContain("You are still codex-1, and this is a new Goal for the same swarm.");
-    expect(first.at(-1)).toContain("<goal>\nSay the word you picked.\n</goal>");
-    expect(first.at(-1)).toContain(`- The Room is new: ${ROOM}. The earlier Room, ${EARLIER_ROOM}, has ended`);
-    expect(first.at(-1)).toContain("- Today is 2026-11-20 (UTC).");
-    expect(first.at(-1)).toContain(`- What was said earlier is in earlier-rooms/${EARLIER_ROOM}.md in /workspace`);
-    expect(first.at(-1)).toContain("- The team: claude-code-1 is resumed as you are. codex-2 and codex-3 are new sessions and remember nothing of the earlier Goal.");
-    expect(first.at(-1)).not.toContain("sharednet read --last 30");
+    expect(firstPrompt).toContain("You are still codex-1, and this is a new Goal for the same swarm.");
+    expect(firstPrompt).toContain("<goal>\nSay the word you picked.\n</goal>");
+    expect(firstPrompt).toContain(`- The Room is new: ${ROOM}. The earlier Room, ${EARLIER_ROOM}, has ended`);
+    expect(firstPrompt).toContain("- Today is 2026-11-20 (UTC).");
+    expect(firstPrompt).toContain(`- What was said earlier is in earlier-rooms/${EARLIER_ROOM}.md in /workspace`);
+    expect(firstPrompt).toContain("- The team: claude-code-1 is resumed as you are. codex-2 and codex-3 are new sessions and remember nothing of the earlier Goal.");
+    expect(firstPrompt).not.toContain("sharednet read --last 30");
     // The same Room rules as the earlier run: none is told again.
-    expect(first.at(-1)!.endsWith("How you talk in the Room and how you are woken are as they were.")).toBe(true);
+    expect(firstPrompt.endsWith("How you talk in the Room and how you are woken are as they were.")).toBe(true);
     // Its later turns resume the same session with the wake, as in any run.
     expect(harnessTurns("codex-1")[1]!.args.at(-2)).toBe(CODEX_SESSION);
-    expect(harnessTurns("codex-1")[1]!.args.at(-1)).toContain("New in the Room since your last turn");
+    expect(harnessTurns("codex-1")[1]!.input!).toContain("New in the Room since your last turn");
 
     // codex-2 (its session file is gone) and codex-3 (it never had a session) start fresh, with the whole opening and a note.
     for (const seat of ["codex-2", "codex-3"]) {
       const opening = harnessTurns(seat)[0]!.args;
       expect(opening.includes("resume")).toBe(false);
-      expect(opening.at(-1)).toContain(`You are ${seat}, one of 4 agents working on one goal in SharedNet Room ${ROOM}.`);
-      expect(opening.at(-1)).toContain("sharednet read --last 30 --json");
-      expect(opening.at(-1)!.endsWith(`This swarm has worked before, on an earlier Goal in Room ${EARLIER_ROOM}. codex-1 and claude-code-1 are the same sessions that worked on it, resumed with what they remember; you are a new session and start without that memory. What was said then is in earlier-rooms/${EARLIER_ROOM}.md in /workspace, oldest first.`)).toBe(true);
+      expect(harnessTurns(seat)[0]!.input).toContain(`You are ${seat}, one of 4 agents working on one goal in SharedNet Room ${ROOM}.`);
+      expect(harnessTurns(seat)[0]!.input).toContain("sharednet read --last 30 --json");
+      expect(harnessTurns(seat)[0]!.input!.endsWith(`This swarm has worked before, on an earlier Goal in Room ${EARLIER_ROOM}. codex-1 and claude-code-1 are the same sessions that worked on it, resumed with what they remember; you are a new session and start without that memory. What was said then is in earlier-rooms/${EARLIER_ROOM}.md in /workspace, oldest first.`)).toBe(true);
     }
 
     // claude-code-1: Claude Code refuses the session, so the seat starts again at once with a fresh session and the whole opening.
     const claude = harnessTurns("claude-code-1");
     expect(claude[0]!.args.slice(claude[0]!.args.indexOf("--resume"), claude[0]!.args.indexOf("--resume") + 2)).toEqual(["--resume", CLAUDE_SESSION]);
-    expect(claude[0]!.args.at(-1)).toContain("You are still claude-code-1");
+    expect(claude[0]!.input).toContain("You are still claude-code-1");
     expect(claude[1]!.args.includes("--resume")).toBe(false);
-    expect(claude[1]!.args.at(-1)).toContain(`You are claude-code-1, one of 4 agents working on one goal in SharedNet Room ${ROOM}.`);
+    expect(claude[1]!.input).toContain(`You are claude-code-1, one of 4 agents working on one goal in SharedNet Room ${ROOM}.`);
     expect(claude[2]!.args.slice(claude[2]!.args.indexOf("--resume"), claude[2]!.args.indexOf("--resume") + 2)).toEqual(["--resume", "session-fresh"]);
     // No wait stands between the refusal and the fresh start.
     const claudeCalls = of("claude-code-1").map((call) => (call.args.includes("claude") ? "turn" : call.args.includes("wait") ? "wait" : "other")).filter((kind) => kind !== "other");
@@ -467,7 +468,7 @@ describe("a run that resumes a swarm", () => {
     // What was half copied is removed, and the seat gets the opening.
     expect(calls.some((call) => call.args.join(" ").endsWith(`${containerName(ROOM, "codex-1")} rm -rf /home/agents/codex-1`))).toBe(true);
     expect(harnessTurns("codex-1")[0]!.args.includes("resume")).toBe(false);
-    expect(harnessTurns("codex-1")[0]!.args.at(-1)).toContain("What was said then is in PREVIOUS_ROOM.md in /workspace, oldest first.");
+    expect(harnessTurns("codex-1")[0]!.input!).toContain("What was said then is in PREVIOUS_ROOM.md in /workspace, oldest first.");
     // Its usage is then the fresh session's whole total: nothing is taken off.
     await expect(stat(join(workspace, "earlier-rooms"))).rejects.toThrow();
   });
@@ -475,7 +476,7 @@ describe("a run that resumes a swarm", () => {
   it("tells a resumed seat the Room's rules again when the run's are not the earlier run's", async () => {
     const record = await earlierRecord();
     const { harnessTurns } = await resumedRun(record, { input: { messageRouting: "mentions-only" } });
-    const first = harnessTurns("codex-1")[0]!.args.at(-1)!;
+    const first = harnessTurns("codex-1")[0]!.input!;
     expect(first).toContain("How the Room works has changed too:\nA message wakes only the teammates it names with @name");
     expect(first).not.toContain("are as they were");
   });
@@ -541,15 +542,15 @@ describe("the same agents as the same members, in the earlier run's own Room", (
     expect(logged.join("")).toContain(`goal: codex-1 takes up its earlier member ${MEMBERS["codex-1"]}\n`);
     expect(logged.join("")).toContain(`goal: codex-2 joins as a new member; its earlier member ${MEMBERS["codex-2"]} was not taken up (member_not_reissuable)\n`);
     // What each is told: the resumed seat speaks from the same seat; a fresh session in an old seat is told whose lines those were.
-    const first = harnessTurns("codex-1")[0]!.args.at(-1)!;
+    const first = harnessTurns("codex-1")[0]!.input!;
     expect(first).toContain(`- The Room is the same, ${ROOM}`);
     expect(first).toContain("You speak in it from the same seat as before: your earlier lines and this Goal's are one member's.");
     expect(first).not.toContain("from a new seat");
     // claude-code-1's session was refused, so it starts fresh in the seat it had.
-    const fresh = harnessTurns("claude-code-1")[1]!.args.at(-1)!;
+    const fresh = harnessTurns("claude-code-1")[1]!.input!;
     expect(fresh).toContain("You speak from the seat claude-code-1 had in the earlier Goal: its lines before #1 were said from it by a session you do not remember.");
     // codex-2 is a new member and a new session: told nothing about a seat it does not have.
-    expect(harnessTurns("codex-2")[0]!.args.at(-1)).not.toContain("You speak from the seat");
+    expect(harnessTurns("codex-2")[0]!.input!).not.toContain("You speak from the seat");
   });
 
   it("joins every seat as a new member, as before, when the service cannot hand a seat back", async () => {
@@ -564,7 +565,7 @@ describe("the same agents as the same members, in the earlier run's own Room", (
     });
     expect(Object.values(episode.resume.members).map((member: any) => member.reason)).toEqual(["route_not_found", "route_not_found", "route_not_found", "not_in_room"].sort((left, right) => (left === "not_in_room" ? -1 : right === "not_in_room" ? 1 : 0)));
     for (const seat of ["codex-1", "codex-2", "codex-3", "claude-code-1"]) expect(of(seat).find((call) => call.args.includes("join"))!.env).toMatchObject({ SHAREDNET_INVITE_TOKEN: INVITE });
-    expect(harnessTurns("codex-1")[0]!.args.at(-1)).toContain("You speak in it from a new seat under the same name; the seat you spoke from before is no longer used.");
+    expect(harnessTurns("codex-1")[0]!.input!).toContain("You speak in it from a new seat under the same name; the seat you spoke from before is no longer used.");
   });
 
   it("joins as new when the Room cannot be read, and when the seat's own join with the handed token fails", async () => {

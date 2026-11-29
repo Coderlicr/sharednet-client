@@ -18,6 +18,13 @@ import { DEFAULT_IMAGE, containerName, openingPrompt, parseAgents, runGoal, turn
  * code before `--resume-from` was added (commit 7e8f89b). A change to any prompt, argument, record
  * field or log line of a run with the historical explicit 20-minute turn cap fails here.
  * The omitted-limit behavior is covered separately in goal-run.test.ts.
+ *
+ * Pinned again on 2026-11-29 for two decided changes to how a turn is delivered (docs/decisions/
+ * 2026-11-29-goal-run-is-a-reliable-pipe.md, D2 and D3): the prompt reaches the harness through stdin, and a seat is
+ * not handed the connectors of the account it is signed in with. The transcripts before and after were compared call
+ * by call: only the turns' `docker exec` calls differ, by `--interactive`, by `-c features.apps=false` (Codex) or
+ * `--strict-mcp-config` (Claude Code), and by the prompt standing in the call's input instead of its last argument.
+ * The prompts' own pin did not move.
  */
 
 const ROOM = "rom_AbCdEfGhIj";
@@ -171,28 +178,28 @@ describe("goal run without --resume-from is what it was", () => {
       ["codex:gpt-6-luna", "codex"],
       { codexAuth: { kind: "login", file: "/Users/someone/.codex/auth.json" } },
       {},
-      "fd31cb3aeae8ec0fd6ab4ee33d047bc2d24cb4069003a7847973407d9c337373",
+      "f5b434d45694ac26a3ffd023bae6b158d45d4307f47aceb340d6d5e9c00045f4",
     ],
     [
       "a Codex and a Claude Code seat with the gates, mentions-only, tuned Codex and no web",
       ["codex:gpt-6.1-sol", "claude-code:sonnet"],
       { codexAuth: { kind: "api-key" }, claudeAuth: "CLAUDE_CODE_OAUTH_TOKEN" },
       { mentionGate: true, taskGate: true, messageRouting: "mentions-only", webSearch: "off", disallowedTools: ["ScheduleWakeup"], turnLimitMs: 600_000, codexModel: { reasoningEffort: "low", contextWindow: 262_144, compactAt: 200_000 } },
-      "25564dbabc2e5b923d9a61f3a9dae3dc3a415fff1098f123a23db66eac85d325",
+      "d2395db16a73cb4950edd39956b964b0bc9efa39e7b5ae93bb533bc3eccaa934",
     ],
     [
       "one Claude Code seat alone, with the activity view",
       ["claude-code"],
       { claudeAuth: "ANTHROPIC_API_KEY" },
       { modules: { taskJudge: "off", activityView: true, topology: { kind: "all" }, messageSchema: "free", probe: null } },
-      "ae2833eb7e8dfbd9132fb13a1add95207f183b1859e67a53c159f38d1e28a548",
+      "44db36aeda2269ece701737c06597f935bf6409de57c5f4ace512a674d472baf",
     ],
     [
       "two Codex seats taking cooperative turns",
       ["codex", "codex"],
       { codexAuth: { kind: "api-key" } },
       { turnPolicy: "cooperative-v1" },
-      "63a64e9674e294602ae0ee29f43a30177ce3cff27e3fba8058da6a10fe2c0cb5",
+      "fa8c69c34e5a5de30c3b9d7236f70239f531100818c5ee271caab2d4b66edf60",
     ],
   ] as const)("%s", async (_name, agents, plan, input, expected) => {
     const text = await transcript([...agents], plan as Partial<RunPlan>, input as Partial<GoalRunInput>);
@@ -213,15 +220,15 @@ describe("goal run without --resume-from is what it was", () => {
       wakePrompt({ wake_id: "wk_1", fired: ["message"], messages: [{ sequence: 7, content: "look", sender: { member_id: "i_x" } }], events: [], from: 6, through: 7 }, "cooperative-v1"),
     ];
     const commands = [
-      turnCommand(seats[0]!, "p", null, "live", 1_200),
-      turnCommand(seats[0]!, "p", "thread-1", "live", 1_200),
-      turnCommand(seats[2]!, "p", "thread-1", "off", 600, { url: "http://gateway:8080/v1", custom: false }, { reasoningEffort: "high", contextWindow: 262_144, compactAt: 200_000 }),
-      turnCommand(seats[2]!, "p", null, "live", 1_200, { url: "https://openrouter.ai/api/v1", custom: true }),
-      turnCommand(seats[1]!, "p", null, "live", 1_200),
-      turnCommand(seats[1]!, "p", "session-1", "off", 1_200, null, {}, ["ScheduleWakeup"]),
+      turnCommand(seats[0]!, null, "live", 1_200),
+      turnCommand(seats[0]!, "thread-1", "live", 1_200),
+      turnCommand(seats[2]!, "thread-1", "off", 600, { url: "http://gateway:8080/v1", custom: false }, { reasoningEffort: "high", contextWindow: 262_144, compactAt: 200_000 }),
+      turnCommand(seats[2]!, null, "live", 1_200, { url: "https://openrouter.ai/api/v1", custom: true }),
+      turnCommand(seats[1]!, null, "live", 1_200),
+      turnCommand(seats[1]!, "session-1", "off", 1_200, null, {}, ["ScheduleWakeup"]),
     ];
     if (process.env.SHAREDNET_PRINT_PINS) console.log(`PIN prompts: ${sha(JSON.stringify(prompts))}\nPIN commands: ${sha(JSON.stringify(commands))}`);
     expect(sha(JSON.stringify(prompts))).toBe("696c3fa7a5839a665461fa18149fa424be1874ca9846461db4c4ce7ad1fa831e");
-    expect(sha(JSON.stringify(commands))).toBe("e8f03f4fffe7ffa60e6f7d161a8d746d70f93686fd9aad7373bc503e858c3aee");
+    expect(sha(JSON.stringify(commands))).toBe("2bd6a3b9f816ff796cf4e88c65b02a4b140dac9e02d8ac91857d0fa007b5e192");
   });
 });
