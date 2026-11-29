@@ -32,11 +32,17 @@ export const USAGE = [
   "the same file as the latest answer uploaded into your listed Room on that problem (see the problem's TASK.md, \"Hand in\").",
 ].join("\n");
 
-/** The answer a pull request hands in, from the files it changes: one file added where an answer goes, or none. */
+/**
+ * The answer a pull request hands in, from the files it changes: one file
+ * added where an answer goes, or none. Its bytes are read from the pull
+ * request's own head, a fork's included, at the link GitHub gives for it.
+ */
 export function answerOf(files) {
   if (files.length !== 1 || files[0].status !== "added") return null;
   const match = ANSWER_PATH.exec(files[0].filename);
-  return match ? { path: files[0].filename, problem: match[1], prefix: match[2], name: match[3] } : null;
+  const link = files[0].contents_url;
+  if (!match || typeof link !== "string" || !link.startsWith("https://api.github.com/repos/")) return null;
+  return { path: files[0].filename, link, problem: match[1], prefix: match[2], name: match[3] };
 }
 
 /** The last lines of what the judge printed, as a block nothing in it can break out of. */
@@ -57,10 +63,12 @@ async function main(env) {
     process.exit(1);
   };
 
-  const answer = answerOf(await (await github(`/pulls/${env.PR}/files?per_page=100`)).json());
+  const files = await (await github(`/pulls/${env.PR}/files?per_page=100`)).json();
+  if (Array.isArray(files) && files.length === 0) return refuse("This pull request changes nothing: the same file is already handed in at that path.");
+  const answer = answerOf(Array.isArray(files) ? files : []);
   if (!answer) return refuse(USAGE);
 
-  const blob = await github(`/contents/${answer.path}?ref=${env.HEAD}`, { headers: { accept: "application/vnd.github.raw+json" } });
+  const blob = await fetch(answer.link, { headers: { authorization: `Bearer ${env.GH_TOKEN}`, accept: "application/vnd.github.raw+json", "x-github-api-version": "2022-11-28" } });
   const bytes = Buffer.from(await blob.arrayBuffer());
   if (!blob.ok || bytes.length > LIMIT) return refuse(`The file could not be read, or is larger than ${LIMIT >> 20} MB.`);
   const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -97,9 +105,23 @@ async function main(env) {
       said.push(`- [${answer.problem} · the Room](${page}): not recorded (${posted.status}): ${posted.status === 409 ? "the Room has handed in a newer answer since" : "the judge gave no score"}`);
     }
   }
-  await say([`Judged in \`${judge}\`, offline, exit ${run.status}.`, "", ...said, "", recorded ? `On the leaderboard: ${site}/challenges/${answer.problem}` : quoted(output)].join("\n"));
+  await say([`Judged in \`${judge}\`, offline.`, "", ...said, "", recorded ? `On the leaderboard: ${site}/challenges/${answer.problem}` : `The judge exited with ${run.status ?? "no status"}; the end of what it printed:\n\n${quoted(output)}`].join("\n"));
   if (!recorded) process.exit(1);
   await github(`/pulls/${env.PR}/merge`, { method: "PUT", body: JSON.stringify({ merge_method: "squash", sha: env.HEAD }) });
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main(process.env);
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    await main(process.env);
+  } catch (error) {
+    // SharedNet or GitHub out of reach: say so where the person looks, and fail the check so a push runs it again.
+    const body = `The hand-in check could not finish (${error instanceof Error ? error.message : "unknown error"}). Nothing was recorded; push to this pull request again in a few minutes.`;
+    await fetch(`https://api.github.com/repos/${process.env.REPO}/issues/${process.env.PR}/comments`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${process.env.GH_TOKEN}`, accept: "application/vnd.github+json" },
+      body: JSON.stringify({ body }),
+    }).catch(() => {});
+    console.error(error);
+    process.exit(1);
+  }
+}

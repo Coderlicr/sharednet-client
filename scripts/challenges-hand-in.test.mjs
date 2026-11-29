@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { answerOf, quoted } from "./challenges-hand-in.mjs";
 
-const added = (filename) => ({ filename, status: "added" });
+const link = (filename) => `https://api.github.com/repos/someone/sharednet-client/contents/${filename}?ref=0123abcd`;
+const added = (filename) => ({ filename, status: "added", contents_url: link(filename) });
 
 test("a hand-in adds one file where an answer goes", () => {
-  assert.deepEqual(answerOf([added("challenges/P-035/0123456789ab/points.txt")]), { path: "challenges/P-035/0123456789ab/points.txt", problem: "P-035", prefix: "0123456789ab", name: "points.txt" });
+  assert.deepEqual(answerOf([added("challenges/P-035/0123456789ab/points.txt")]), { path: "challenges/P-035/0123456789ab/points.txt", link: link("challenges/P-035/0123456789ab/points.txt"), problem: "P-035", prefix: "0123456789ab", name: "points.txt" });
 });
 
 test("anything else is not a hand-in", () => {
@@ -20,6 +21,9 @@ test("anything else is not a hand-in", () => {
     [added("challenges/P-035/0123456789ab/../points.txt")],
     [added("challenges/P-035/0123456789ab/.hidden")],
     [added("challenges/README.md")],
+    // The bytes are read only from GitHub's API.
+    [{ ...added("challenges/P-035/0123456789ab/points.txt"), contents_url: "https://evil.example/points.txt" }],
+    [{ ...added("challenges/P-035/0123456789ab/points.txt"), contents_url: undefined }],
   ]) {
     assert.equal(answerOf(files), null, JSON.stringify(files));
   }
