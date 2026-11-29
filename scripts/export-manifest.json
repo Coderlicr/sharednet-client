@@ -737,6 +737,7 @@
     "docs/assets/drac-room-light.svg",
     "docs/assets/sharednet-modules-dark.svg",
     "docs/assets/sharednet-modules-light.svg",
+    "docs/decisions/2026-11-29-goal-run-is-a-reliable-pipe.md",
     "docs/papers/drac-communication-failure.md",
     "docs/research.md",
     "packages/cli/src/reply-outbox.ts",
