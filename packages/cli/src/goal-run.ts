@@ -833,6 +833,10 @@ export class TurnReader {
   private codexErrors = 0;
   private codexCompleted = false;
   private codexTurnFailed = false;
+  /** The last thing the harness said about a failure, for the seat's health record. */
+  failureText: string | null = null;
+  /** Calls to tools that reach the seat through an MCP server. A run gives its seats none: any here came from elsewhere. */
+  readonly undeclaredTools: Record<string, number> = {};
 
   constructor(driver: Driver) {
     this.driver = driver;
@@ -853,6 +857,13 @@ export class TurnReader {
       if (event.type === "turn.completed") this.codexCompleted = true;
       if (event.type === "turn.failed") this.codexTurnFailed = true;
       if (event.type === "error") this.codexErrors += 1;
+      if (event.type === "error" && typeof event.message === "string") this.failureText = event.message;
+      if (event.type === "turn.failed" && typeof (event.error as { message?: unknown } | undefined)?.message === "string") this.failureText = (event.error as { message: string }).message;
+      const item = (event.type === "item.completed" ? event.item : null) as { type?: unknown; server?: unknown; tool?: unknown } | null;
+      if (item?.type === "mcp_tool_call") {
+        const name = `${typeof item.server === "string" ? item.server : "?"}.${typeof item.tool === "string" ? item.tool : "?"}`;
+        this.undeclaredTools[name] = (this.undeclaredTools[name] ?? 0) + 1;
+      }
       // A turn that is tried again must be one that did not happen: a reconnection it survived is not a failure.
       this.reading.failed = this.codexTurnFailed || (this.codexErrors > 0 && !this.codexCompleted);
       return;
@@ -868,8 +879,46 @@ export class TurnReader {
         };
       }
       if (event.is_error === true) this.reading.failed = true;
+      if (event.is_error === true) this.failureText = typeof event.result === "string" ? event.result : typeof event.subtype === "string" ? event.subtype : null;
+    }
+    if (event.type === "assistant") {
+      const content = (event.message as { content?: unknown } | undefined)?.content;
+      for (const part of Array.isArray(content) ? (content as Array<{ type?: unknown; name?: unknown }>) : []) {
+        if (part.type === "tool_use" && typeof part.name === "string" && part.name.startsWith("mcp__")) this.undeclaredTools[part.name] = (this.undeclaredTools[part.name] ?? 0) + 1;
+      }
     }
   }
+}
+
+/**
+ * What went wrong in the pipe for one seat, written into `episode.json` so that a run says by itself that it was
+ * degraded: a team of 64 with 10 working seats is not a team of 64, and nobody should have to read logs to learn it.
+ * docs/decisions/2026-11-29-goal-run-is-a-reliable-pipe.md, D9.
+ */
+export interface SeatHealth {
+  /** Failed turns by cause (see `failureCause`). */
+  failures: Record<string, number>;
+  /** Waits for the next wake that failed. */
+  failed_waits: number;
+  /** The most failures in a row, turns and waits together. */
+  longest_failed_streak: number;
+  /** Seconds from the first failure of a streak to the seat's next working turn, or to the end of the run, added up. */
+  down_s: number;
+  /** Calls to tools the run did not give the seat (an account's connector, a plugin's server), by name. Empty is what is expected. */
+  undeclared_tools: Record<string, number>;
+}
+
+/** Why a turn failed, from its exit code and what the harness said: a few names a reader can count. */
+export function failureCause(exitCode: number, text: string | null): string {
+  if (exitCode === 124) return "turn_limit";
+  const said = (text ?? "").toLowerCase();
+  if (/refresh token|sign in again|log ?in again|unauthorized|\b401\b|invalid.{0,20}(api key|token)/u.test(said)) return "credentials";
+  if (/\b403\b|forbidden/u.test(said)) return "provider_refused";
+  if (/\b429\b|rate.?limit|usage limit|quota|too many requests/u.test(said)) return "limit";
+  if (/cybersecurity|safety|policy|flagged|content filter/u.test(said)) return "provider_filter";
+  if (/context (window|length)|too long|maximum context/u.test(said)) return "context";
+  if (/\b5\d\d\b|overloaded|unavailable|timed? ?out|econn|network|stream (closed|disconnected)/u.test(said)) return "provider_unavailable";
+  return "other";
 }
 
 // ---- the run ----
@@ -885,6 +934,7 @@ export interface SeatRecord {
   /** Fresh tokens: what a budget counts. */
   tokens: number;
   usage: Usage;
+  health: SeatHealth;
 }
 
 export interface GoalRunInput {
@@ -1141,6 +1191,7 @@ export async function runGoal(
     failed_turns: 0,
     tokens: 0,
     usage: { input: 0, cached: 0, output: 0 },
+    health: { failures: {}, failed_waits: 0, longest_failed_streak: 0, down_s: 0, undeclared_tools: {} },
   }));
   /** A seat's usage: Codex reports the session's running total, Claude Code each run's own. */
   const account = (seat: SeatRecord, usage: Usage | null, sessionTotal: boolean) => {
@@ -1371,12 +1422,17 @@ export async function runGoal(
       await writes;
       if (result.stderr.trim()) await writeFile(join(directory, `turn-${number}.stderr.txt`), result.stderr);
       const reading = reader.reading;
+      for (const [tool, calls] of Object.entries(reader.undeclaredTools)) seat.health.undeclared_tools[tool] = (seat.health.undeclared_tools[tool] ?? 0) + calls;
       seat.session_id = reading.sessionId ?? seat.session_id;
       const spent = account(seat, reading.usage, seat.driver === "codex");
       // A turn the end of the goal stopped did not fail; its spend is lost with it, as the harness reports at a turn's end.
       const cut = ended && result.code !== 0;
       const failed = !cut && (result.code !== 0 || reading.failed);
       if (failed) seat.failed_turns += 1;
+      if (failed) {
+        const cause = failureCause(result.code, reader.failureText ?? result.stderr.slice(-2_000));
+        seat.health.failures[cause] = (seat.health.failures[cause] ?? 0) + 1;
+      }
       await appendFile(
         wakeLog,
         `${JSON.stringify({
@@ -1441,6 +1497,14 @@ export async function runGoal(
     };
 
     // Every seat starts once. Subsequent wakes follow the configured routing policy.
+    /** When each seat that is failing now first failed; closed into `health.down_s` when it works again or the run ends. */
+    const downSince = new Map<string, number>();
+    const upAgain = (seat: SeatRecord) => {
+      const since = downSince.get(seat.name);
+      if (since === undefined) return;
+      downSince.delete(seat.name);
+      seat.health.down_s += Math.max(0, Math.round((dependencies.now().getTime() - since) / 1_000));
+    };
     const seatLoop = async (seat: SeatRecord) => {
       let prompt = openingPrompt({ seat, seats: records, roomType: input.roomType, roomId: input.roomId, goal: input.goal, goalSequence: input.goalSequence, until: input.until, mentionGate: input.mentionGate, taskGate: input.taskGate, messageRouting, turnPolicy, modules, ...selfLoop, ...(saidBy === "all" ? { saidBy } : {}) });
       // A seat taken up again resumes its own session with the new goal and what has changed; a seat
@@ -1477,13 +1541,18 @@ export async function runGoal(
       };
       /** Counts a failure of the seat's turn or wait, notes a streak once, and rests before the next try. */
       const restAfterFailure = async (what: string) => {
+        // The clock is read only on this path: a run in which nothing fails reads it exactly as often as before.
+        if (!downSince.has(seat.name)) downSince.set(seat.name, dependencies.now().getTime());
         failedInARow += 1;
+        if (what === "wait") seat.health.failed_waits += 1;
+        seat.health.longest_failed_streak = Math.max(seat.health.longest_failed_streak, failedInARow);
         if (failedInARow === FAILED_TURNS_NOTED) log(`goal: ${seat.name} has failed ${FAILED_TURNS_NOTED} times in a row (${what}); it keeps trying, with longer rests between tries; see agents/${seat.name}/\n`);
         await restUnlessEnded(failedTurnRestMs(failedInARow));
       };
       const worksAgain = () => {
         if (failedInARow >= FAILED_TURNS_NOTED) log(`goal: ${seat.name} works again after ${failedInARow} failures in a row\n`);
         failedInARow = 0;
+        upAgain(seat);
       };
       while (!ended) {
         busy.add(seat.name);
@@ -1545,7 +1614,7 @@ export async function runGoal(
     const seats = records.map((seat) =>
       seatLoop(seat).catch((error: unknown) => {
         log(`goal: ${seat.name} stopped (${error instanceof Error ? error.message : "error"})\n`);
-      }),
+      }).finally(() => upAgain(seat)),
     );
     const probing = probeLoop().catch((error: unknown) => {
       log(`goal: the probe stopped (${error instanceof Error ? error.message : "error"})\n`);

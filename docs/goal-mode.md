@@ -427,6 +427,7 @@ sensitive even though credential files are excluded.
 | File | What it holds |
 | --- | --- |
 | `episode.json` | the goal, its end conditions, `ended_by`, each agent's turns and tokens (fresh and cached), and the totals |
+| `episode.json` → `agents[].health` | what went wrong in the pipe for each agent: `failures` (failed turns by cause: `provider_refused`, `credentials`, `limit`, `provider_filter`, `provider_unavailable`, `context`, `turn_limit`, `other`), `failed_waits`, `longest_failed_streak`, `down_s` (seconds from the first failure of a streak to the next working turn or the end of the run), and `undeclared_tools` (calls to tools the run did not give the agent; empty is what is expected). A run whose agents were down for much of it was a smaller team than its command says |
 | `room.ndjson` | every message in the Room, in order |
 | `checks.ndjson` | every check: when, why it ran (schedule or claim), the exit code, the output |
 | `wakes.ndjson` | every turn: which seat, woken by what, the span of messages it was handed, exit code, tokens |

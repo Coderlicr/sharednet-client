@@ -25,6 +25,10 @@ import { DEFAULT_IMAGE, containerName, openingPrompt, parseAgents, runGoal, turn
  * by call: only the turns' `docker exec` calls differ, by `--interactive`, by `-c features.apps=false` (Codex) or
  * `--strict-mcp-config` (Claude Code), and by the prompt standing in the call's input instead of its last argument.
  * The prompts' own pin did not move.
+ *
+ * Pinned once more the same day for D9: every seat's record gains `health` (failures by cause, failed waits, the
+ * longest streak, seconds down, tools the run did not give). With that object taken out again, each transcript is
+ * character for character the one pinned before; a run in which nothing fails reads the clock no more often.
  */
 
 const ROOM = "rom_AbCdEfGhIj";
@@ -178,28 +182,28 @@ describe("goal run without --resume-from is what it was", () => {
       ["codex:gpt-6-luna", "codex"],
       { codexAuth: { kind: "login", file: "/Users/someone/.codex/auth.json" } },
       {},
-      "f5b434d45694ac26a3ffd023bae6b158d45d4307f47aceb340d6d5e9c00045f4",
+      "c53404e677f43a92f3f8c4e40e3a981de424c0173ca3e4716c80e70a0808038f",
     ],
     [
       "a Codex and a Claude Code seat with the gates, mentions-only, tuned Codex and no web",
       ["codex:gpt-6.1-sol", "claude-code:sonnet"],
       { codexAuth: { kind: "api-key" }, claudeAuth: "CLAUDE_CODE_OAUTH_TOKEN" },
       { mentionGate: true, taskGate: true, messageRouting: "mentions-only", webSearch: "off", disallowedTools: ["ScheduleWakeup"], turnLimitMs: 600_000, codexModel: { reasoningEffort: "low", contextWindow: 262_144, compactAt: 200_000 } },
-      "d2395db16a73cb4950edd39956b964b0bc9efa39e7b5ae93bb533bc3eccaa934",
+      "50268b522fa95c97cc27e71e55374dbb9c744133bd21813d02939b08d89afeb7",
     ],
     [
       "one Claude Code seat alone, with the activity view",
       ["claude-code"],
       { claudeAuth: "ANTHROPIC_API_KEY" },
       { modules: { taskJudge: "off", activityView: true, topology: { kind: "all" }, messageSchema: "free", probe: null } },
-      "44db36aeda2269ece701737c06597f935bf6409de57c5f4ace512a674d472baf",
+      "5e55f70deaa13d5a65c4bf48d110a91a2b6ecedc5b964eba82179f2d5d8f2faf",
     ],
     [
       "two Codex seats taking cooperative turns",
       ["codex", "codex"],
       { codexAuth: { kind: "api-key" } },
       { turnPolicy: "cooperative-v1" },
-      "fa8c69c34e5a5de30c3b9d7236f70239f531100818c5ee271caab2d4b66edf60",
+      "04400f489ab8baf5f71472e8147724cfbfd69fe17f709e079a5ec0743c554434",
     ],
   ] as const)("%s", async (_name, agents, plan, input, expected) => {
     const text = await transcript([...agents], plan as Partial<RunPlan>, input as Partial<GoalRunInput>);

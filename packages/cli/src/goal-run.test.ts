@@ -39,7 +39,7 @@ import {
   parseDisallowedTools,
   wakePrompt,
   type DockerRunner,
-  type RunPlan, failedTurnRestMs } from "./goal-run.ts";
+  type RunPlan, failedTurnRestMs, failureCause } from "./goal-run.ts";
 
 const ROOM = "rom_AbCdEfGhIj";
 const OWNER_KEY = "snk_owner-key-never-in-a-container";
@@ -1277,6 +1277,29 @@ describe("scrubHome", () => {
 });
 
 describe("a turn that fails", () => {
+  it("names why a turn failed in a few words a reader can count", () => {
+    expect(failureCause(124, null)).toBe("turn_limit");
+    expect(failureCause(1, "Reconnecting... 5/5 (unexpected status 403 Forbidden: Unknown error, url: wss://chatgpt.com/backend-api/codex/responses)")).toBe("provider_refused");
+    expect(failureCause(1, "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.")).toBe("credentials");
+    expect(failureCause(1, "exceeded retry limit, last status: 429 Too Many Requests")).toBe("limit");
+    expect(failureCause(1, "You've hit your usage limit.")).toBe("limit");
+    expect(failureCause(1, "This request was flagged as a possible cybersecurity risk")).toBe("provider_filter");
+    expect(failureCause(1, "stream disconnected before completion: 503 Service Unavailable")).toBe("provider_unavailable");
+    expect(failureCause(1, null)).toBe("other");
+  });
+
+  it("counts the calls to tools the run did not give a seat", () => {
+    // An account's connector reaches a Codex seat as an MCP tool; a run switches them off, and the record would show one that got through.
+    const codex = new TurnReader("codex");
+    codex.line(JSON.stringify({ type: "item.completed", item: { id: "item_2", type: "mcp_tool_call", server: "codex_apps", tool: "sharednet.say", arguments: {} } }));
+    codex.line(JSON.stringify({ type: "item.completed", item: { id: "item_3", type: "mcp_tool_call", server: "codex_apps", tool: "sharednet.say", arguments: {} } }));
+    codex.line(JSON.stringify({ type: "item.completed", item: { id: "item_4", type: "command_execution", command: "ls" } }));
+    expect(codex.undeclaredTools).toEqual({ "codex_apps.sharednet.say": 2 });
+    const claude = new TurnReader("claude-code");
+    claude.line(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__claude_ai_Gmail__search", input: {} }, { type: "tool_use", name: "Bash", input: {} }] } }));
+    expect(claude.undeclaredTools).toEqual({ mcp__claude_ai_Gmail__search: 1 });
+  });
+
   it("rests longer after each failure in a row, up to a cap", () => {
     expect([1, 2, 3, 4, 5, 6, 40].map(failedTurnRestMs)).toEqual([120_000, 240_000, 480_000, 960_000, 1_800_000, 1_800_000, 1_800_000]);
   });
@@ -1346,6 +1369,13 @@ describe("a turn that fails", () => {
     expect(logged.join("")).toContain("goal: codex-1 works again after 3 failures in a row");
     expect(logged.join("")).not.toContain("takes no more");
     expect(result.agents[0]).toMatchObject({ name: "codex-1", turns: 6, failed_turns: 4 });
+    // The record says what went wrong in the pipe, so that the run declares itself: four refusals by the provider,
+    // one wait that failed, three failures in a row at worst, and how long the seat was without a working turn.
+    const health = result.agents[0]!.health;
+    expect(health).toMatchObject({ failures: { provider_refused: 4 }, failed_waits: 1, longest_failed_streak: 3, undeclared_tools: {} });
+    expect(health.down_s).toBeGreaterThan(0);
+    const episode = JSON.parse(await readFile(join(out, "episode.json"), "utf8")) as { agents: Array<{ health: unknown }> };
+    expect(episode.agents[0]!.health).toEqual(health);
   });
 });
 
