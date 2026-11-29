@@ -39,8 +39,7 @@ import {
   parseDisallowedTools,
   wakePrompt,
   type DockerRunner,
-  type RunPlan,
-} from "./goal-run.ts";
+  type RunPlan, failedTurnRestMs } from "./goal-run.ts";
 
 const ROOM = "rom_AbCdEfGhIj";
 const OWNER_KEY = "snk_owner-key-never-in-a-container";
@@ -229,6 +228,15 @@ describe("a turn", () => {
     const failed = new TurnReader("codex");
     failed.line(JSON.stringify({ type: "turn.failed", error: { message: "quota" } }));
     expect(failed.reading.failed).toBe(true);
+    // A notice on the way is not a failure: the connection dropped, Codex reconnected, the turn completed.
+    const reconnected = new TurnReader("codex");
+    reconnected.line(JSON.stringify({ type: "error", message: "Reconnecting... 2/5 (unexpected status 403 Forbidden)" }));
+    expect(reconnected.reading.failed).toBe(true);
+    reconnected.line(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 1 } }));
+    expect(reconnected.reading.failed).toBe(false);
+    const gaveUp = new TurnReader("codex");
+    for (const event of [{ type: "error", message: "Reconnecting... 5/5" }, { type: "error", message: "unexpected status 403 Forbidden" }, { type: "turn.failed", error: { message: "403" } }]) gaveUp.line(JSON.stringify(event));
+    expect(gaveUp.reading.failed).toBe(true);
 
     const claude = new TurnReader("claude-code");
     claude.line(JSON.stringify({ type: "system", subtype: "init", session_id: "session-1" }));
@@ -1248,6 +1256,79 @@ describe("scrubHome", () => {
     await scrubHome(home);
     await expect(readFile(join(home, ".claude", ".credentials.json"))).rejects.toThrow();
     expect(await readFile(join(home, ".claude", "projects", "w", "s.jsonl"), "utf8")).toBe("{}\n");
+  });
+});
+
+describe("a turn that fails", () => {
+  it("rests longer after each failure in a row, up to a cap", () => {
+    expect([1, 2, 3, 4, 5, 6, 40].map(failedTurnRestMs)).toEqual([120_000, 240_000, 480_000, 960_000, 1_800_000, 1_800_000, 1_800_000]);
+  });
+
+  it("is tried again with the same prompt and the same wake, and the seat is never retired", async () => {
+    const out = await temporary();
+    const workspace = await temporary();
+    const plan: RunPlan = { image: DEFAULT_IMAGE, agents: parseAgents(["codex"]), workspace, cli: { root: "/opt/cli", entry: "src/main.ts" }, codexAuth: { kind: "api-key" }, claudeAuth: null };
+    const said = { sequence: 2, content: "@codex-1 the parser is yours", sender: { member_id: "i_Someone001", name: "someone" } };
+    // The provider refuses the first three tries of the opening turn and the first try of the turn after it; a wait fails once.
+    const turnResults = ["refused", "refused", "refused", "done", "refused", "done"];
+    let turnsTried = 0;
+    let waits = 0;
+    const { docker, calls } = fakeDocker((_call, command) => {
+      if (command[0] === "sharednet" && command[1] === "join") return { stdout: JSON.stringify({ member_id: "i_CodexOne01" }) };
+      if (command.includes("codex")) {
+        const outcome = turnResults[turnsTried++] ?? "done";
+        return outcome === "done"
+          ? { lines: [JSON.stringify({ type: "thread.started", thread_id: "thread-1" }), JSON.stringify({ type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 10 } })] }
+          : { code: 1, lines: [JSON.stringify({ type: "thread.started", thread_id: "thread-1" }), JSON.stringify({ type: "error", message: "Reconnecting... 5/5 (unexpected status 403 Forbidden)" }), JSON.stringify({ type: "turn.failed", error: { message: "403 Forbidden" } })] };
+      }
+      if (command[0] === "sharednet" && command[1] === "wait") {
+        waits += 1;
+        if (waits === 1) return { code: 1, stderr: "the service could not be reached" };
+        if (waits === 2) return { stdout: JSON.stringify({ wake_id: "wk_named", fired: ["message"], from: 1, through: 2, events: [], messages: [said] }) };
+        return { stdout: JSON.stringify({ wake_id: null, fired: ["closed"], from: 2, through: 2, events: [{ kind: "closed" }], messages: [] }) };
+      }
+      return {};
+    });
+    const goal = { message_id: "msg_goal000001", sequence: 1, until: ["after 6h"], started_at: "2026-10-05T12:00:00.000Z", ended_by: null };
+    let tick = Date.parse("2026-10-05T12:00:00.000Z");
+    const client = {
+      async request(method: string, path: string, _token: string, body?: unknown) {
+        if (method === "GET" && path === `/rooms/${ROOM}`) {
+          const over = turnsTried >= turnResults.length;
+          return { room: { id: ROOM, state: over ? "closed" : "open", goal: over ? { ...goal, ended_by: { trigger: "after 6h", at: new Date(tick).toISOString() } } : goal }, memberships: [] };
+        }
+        if (method === "POST" && path === `/rooms/${ROOM}/close`) return { room: { state: "closed", goal: { ...goal, ended_by: { ...(body as object), at: new Date(tick).toISOString() } } } };
+        return { items: [] };
+      },
+    } as unknown as ApiClient;
+    const rests: number[] = [];
+    const logged: string[] = [];
+    const result = await runGoal(
+      client,
+      "sni_owner-seat",
+      OWNER_KEY,
+      { plan, roomId: ROOM, inviteToken: INVITE, goal: "g", goalSequence: 1, until: goal.until, baseUrl: "https://www.sharednet.ai", out, checkEveryMs: 60_000, quietChecks: true, messageRouting: "mentions-only" },
+      { docker, now: () => new Date((tick += 1_000)), sleep: async (ms) => { rests.push(ms); }, stderr: (line) => logged.push(line) },
+    );
+
+    const turns = calls.filter((call) => call.args.includes("codex"));
+    expect(turns).toHaveLength(6);
+    // Four tries of the opening: the same prompt each time. Then two of the wake's turn: the same prompt again.
+    expect(new Set(turns.slice(0, 4).map((call) => call.input)).size).toBe(1);
+    expect(turns[4]!.input).toContain("@codex-1 the parser is yours");
+    expect(turns[5]!.input).toBe(turns[4]!.input);
+    // The wake is acknowledged once, after the try that worked.
+    const acks = calls.map((call, index) => ({ call, index })).filter(({ call }) => call.args.includes("ack") && call.args.includes("wk_named"));
+    expect(acks).toHaveLength(1);
+    expect(acks[0]!.index).toBeGreaterThan(calls.indexOf(turns[5]!));
+    // Rests after a failure, a second at a time so that the end of the run cuts them short: 2, 4 and 8 minutes for the
+    // three refusals in a row, 2 for the wait that failed, and 4 for the refusal after it (the streak ends with a turn that works).
+    const failureRests = rests.filter((ms) => ms === 1_000).length * 1_000;
+    expect(failureRests).toBe(120_000 + 240_000 + 480_000 + 120_000 + 240_000);
+    expect(logged.join("")).toContain("goal: codex-1 has failed 3 times in a row (turn); it keeps trying");
+    expect(logged.join("")).toContain("goal: codex-1 works again after 3 failures in a row");
+    expect(logged.join("")).not.toContain("takes no more");
+    expect(result.agents[0]).toMatchObject({ name: "codex-1", turns: 6, failed_turns: 4 });
   });
 });
 

@@ -235,8 +235,18 @@ const CONTAINER_WORKSPACE = "/workspace";
 const CONTAINER_HOMES = "/home/agents";
 const CONTAINER_CLI = "/opt/sharednet";
 const CONTAINER_CODEX_AUTH = "/run/codex/auth.json";
-/** A seat whose harness fails this many turns in a row stops taking turns. */
-const FAILED_TURNS_LIMIT = 3;
+/**
+ * A turn that fails did not happen: the seat keeps its prompt and its wake, rests, and tries again. It rests this
+ * long after the first failure, twice as long after each further one in a row, and never longer than the cap.
+ * No seat is retired: a provider that refuses connections for ten minutes used to leave a team of 64 with a
+ * handful of seats, and `--said-by all` waiting for the rest. The same holds for a wait that fails.
+ * docs/decisions/2026-11-29-goal-run-is-a-reliable-pipe.md, D1.
+ */
+const FAILED_TURN_REST_MS = 120_000;
+const FAILED_TURN_REST_CAP_MS = 1_800_000;
+/** The run's log says so once when a seat has failed this many times in a row, and once when it works again. */
+const FAILED_TURNS_NOTED = 3;
+export const failedTurnRestMs = (failedInARow: number): number => Math.min(FAILED_TURN_REST_CAP_MS, FAILED_TURN_REST_MS * 2 ** Math.max(0, failedInARow - 1));
 
 /** The gateway of an isolated run: the one container on its internal network that has a way out. */
 export const GATEWAY_IMAGE = "nginx:1.27-alpine";
@@ -818,6 +828,10 @@ export class TurnReader {
    */
   started = false;
   private readonly driver: Driver;
+  /** Codex: an `error` line may be a notice on the way ("Reconnecting... 2/5"); the turn failed only if it did not complete after it. */
+  private codexErrors = 0;
+  private codexCompleted = false;
+  private codexTurnFailed = false;
 
   constructor(driver: Driver) {
     this.driver = driver;
@@ -835,7 +849,11 @@ export class TurnReader {
       if (event.type === "thread.started" && typeof event.thread_id === "string") this.reading.sessionId = event.thread_id;
       if (event.type === "thread.started") this.started = true;
       if (event.type === "turn.completed" && usage) this.reading.usage = codexUsage(usage);
-      if (event.type === "turn.failed" || event.type === "error") this.reading.failed = true;
+      if (event.type === "turn.completed") this.codexCompleted = true;
+      if (event.type === "turn.failed") this.codexTurnFailed = true;
+      if (event.type === "error") this.codexErrors += 1;
+      // A turn that is tried again must be one that did not happen: a reconnection it survived is not a failure.
+      this.reading.failed = this.codexTurnFailed || (this.codexErrors > 0 && !this.codexCompleted);
       return;
     }
     if (typeof event.session_id === "string") this.reading.sessionId = event.session_id;
@@ -1452,11 +1470,25 @@ export async function runGoal(
       if (!taken) openingPromptHashes[seat.name] = sha256(prompt);
       let wake: WakeShape | null = null;
       let failedInARow = 0;
+      /** A rest the end of the run cuts short. */
+      const restUnlessEnded = async (ms: number) => {
+        for (let left = ms; left > 0 && !ended; left -= 1_000) await sleep(Math.min(1_000, left));
+      };
+      /** Counts a failure of the seat's turn or wait, notes a streak once, and rests before the next try. */
+      const restAfterFailure = async (what: string) => {
+        failedInARow += 1;
+        if (failedInARow === FAILED_TURNS_NOTED) log(`goal: ${seat.name} has failed ${FAILED_TURNS_NOTED} times in a row (${what}); it keeps trying, with longer rests between tries; see agents/${seat.name}/\n`);
+        await restUnlessEnded(failedTurnRestMs(failedInARow));
+      };
+      const worksAgain = () => {
+        if (failedInARow >= FAILED_TURNS_NOTED) log(`goal: ${seat.name} works again after ${failedInARow} failures in a row\n`);
+        failedInARow = 0;
+      };
       while (!ended) {
         busy.add(seat.name);
         const { failed, started } = await runTurn(seat, prompt, wake).finally(() => busy.delete(seat.name));
-        if (wake?.wake_id) await exec(seat, ["sharednet", "ack", wake.wake_id, "--json"]);
-        failedInARow = failed ? failedInARow + 1 : 0;
+        // A wake is acknowledged when its turn has happened: a failed turn keeps it, with its prompt, for the next try.
+        if (!failed && wake?.wake_id) await exec(seat, ["sharednet", "ack", wake.wake_id, "--json"]);
         if (taken) {
           // The first turn shows whether the harness took the session up. Codex names the session it runs:
           // any other than the one asked for is a new one, which has not had the opening. A harness that
@@ -1474,10 +1506,11 @@ export async function runGoal(
           }
         }
         if (ended) break;
-        if (failedInARow >= FAILED_TURNS_LIMIT) {
-          log(`goal: ${seat.name} failed ${FAILED_TURNS_LIMIT} turns in a row and takes no more; see agents/${seat.name}/\n`);
-          break;
+        if (failed) {
+          await restAfterFailure("turn");
+          continue;
         }
+        worksAgain();
         // A seat in its own loop rests once after a turn, however many waits that takes: what is said
         // and not handed to it must not start the rest again, or a busy Room would keep it resting.
         const restUntil = loop === "self" ? dependencies.now().getTime() + restMs : null;
@@ -1486,9 +1519,14 @@ export async function runGoal(
         while (!ended) {
           const rest = restUntil === null ? [] : ["--on", `after ${Math.max(1, Math.ceil((restUntil - dependencies.now().getTime()) / 1000))}s`];
           const waited = await exec(seat, ["sharednet", "wait", "--on", "message", "--on", "closed", ...rest, "--settle", "2s", "--ack", "manual", "--json"]);
-          if (ended || waited.code !== 0) return;
-          let raw: WakeShape;
-          try { raw = JSON.parse(waited.stdout) as WakeShape; } catch { return; }
+          if (ended) return;
+          // A wait that fails (the service out of reach, an answer cut short) is tried again like a turn that fails.
+          let raw: WakeShape | null = null;
+          if (waited.code === 0) try { raw = JSON.parse(waited.stdout) as WakeShape; } catch { raw = null; }
+          if (!raw || !Array.isArray(raw.fired) || !Array.isArray(raw.messages)) {
+            await restAfterFailure("wait");
+            continue;
+          }
           if (raw.fired.includes("closed")) return;
           wake = reachable(routeWake(raw, seat, records, messageRouting), seat, records, modules.topology);
           if (input.taskGate) wake = withoutTaskActs(wake);

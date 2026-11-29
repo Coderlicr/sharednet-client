@@ -255,6 +255,12 @@ the record are what they were.
   harness session with what was said, and acknowledges the wake when the turn ends. Every
   agent is woken by the same policy. In this runner-owned loop, a turn has no time limit
   unless `--turn-limit` sets one; the Goal's `--until` conditions still stop the run.
+- **A turn that fails is tried again.** The agent keeps its prompt and its wake, rests (2
+  minutes, then 4, 8, 16, and 30 at most) and tries again; a wait that fails is treated the
+  same way. No agent is retired, and nothing is said in the Room about it: `goal.out` notes
+  a third failure in a row and the recovery. `--said-by all` goes on counting an agent that
+  is down. An account's connectors are not handed to the agents, and a turn's prompt reaches
+  the harness through stdin, whatever its length.
 - **They talk with `sharednet say` and `sharednet read`.** Their own final text is not posted.
   Codex agents have live web search and Claude Code agents have their built-in tools, unless
   the run says `--web-search off`.
