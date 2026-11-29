@@ -757,6 +757,9 @@
     "packages/cli/src/goal-run-unchanged.test.ts",
     "packages/cli/src/goal-resume.ts",
     "packages/cli/src/goal-resume.test.ts",
-    "docs/your-own-swarm.md"
+    "docs/your-own-swarm.md",
+    ".github/workflows/challenges-hand-in.yml",
+    "scripts/challenges-hand-in.mjs",
+    "scripts/challenges-hand-in.test.mjs"
   ]
 }

@@ -1,8 +1,11 @@
 name: Client CI
 on:
+  # Answers handed in to Public swarms (challenges/) are judged by challenges-hand-in.yml, not built here.
   pull_request:
+    paths-ignore: ["challenges/**"]
   push:
     branches: [main, codex/bootstrap-base, codex/client-foundation]
+    paths-ignore: ["challenges/**"]
 
 permissions:
   contents: read

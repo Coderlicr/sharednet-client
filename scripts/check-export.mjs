@@ -39,7 +39,8 @@ async function collect(root, prefix = "") {
   const files = [];
   for (const item of await readdir(resolve(root, prefix), { withFileTypes: true })) {
     const path = prefix ? `${prefix}/${item.name}` : item.name;
-    if (item.name === "node_modules" || [".git", ".superpowers", "artifacts", "packages/cli/dist"].includes(path)) continue;
+    // challenges/ holds answers handed in to Public swarms (the hand-in check), data that no package exports.
+    if (item.name === "node_modules" || [".git", ".superpowers", "artifacts", "packages/cli/dist", "challenges"].includes(path)) continue;
     if (item.isSymbolicLink()) files.push({ path, content: "", symlink: true });
     else if (item.isDirectory()) files.push(...await collect(root, path));
     else files.push({ path, content: await readFile(resolve(root, path), "utf8") });
